@@ -1,81 +1,291 @@
-# customer-api
+# Customer API
 
-This project uses Quarkus, the Supersonic Subatomic Java Framework.
+Servicio RESTful para gestionar una lista de clientes (crear, consultar, actualizar y eliminar), desarrollado con **Java 25** y **Quarkus**. Al crear o actualizar un cliente, el gentilicio se obtiene automáticamente desde el servicio externo [REST Countries](https://restcountries.com) a partir del código ISO 3166 del país.
 
-If you want to learn more about Quarkus, please visit its website: <https://quarkus.io/>.
+## Tabla de contenido
 
-## Running the application in dev mode
+- [Tecnologías](#tecnologías)
+- [Arquitectura](#arquitectura)
+- [Modelo de datos](#modelo-de-datos)
+- [Requisitos previos](#requisitos-previos)
+- [Configuración](#configuración)
+- [Ejecución](#ejecución)
+- [Pruebas](#pruebas)
+- [Endpoints](#endpoints)
+- [Manejo de errores](#manejo-de-errores)
+- [Decisiones de diseño](#decisiones-de-diseño)
+- [Mejoras futuras](#mejoras-futuras)
 
-You can run your application in dev mode that enables live coding using:
+## Tecnologías
 
-```shell script
+| Tecnología | Uso |
+|---|---|
+| Java 25 | Lenguaje |
+| Quarkus 4 | Framework |
+| Quarkus REST + Jackson | Endpoints REST y serialización JSON |
+| Hibernate ORM con Panache | Persistencia |
+| H2 (en memoria) | Base de datos |
+| Hibernate Validator | Validación de datos de entrada |
+| REST Client | Consumo de la API de REST Countries |
+| SmallRye OpenAPI / Swagger UI | Documentación interactiva de la API |
+| JUnit 5 + Mockito | Pruebas unitarias |
+| Maven | Construcción y dependencias |
+
+## Arquitectura
+
+El proyecto sigue una **arquitectura por capas**. Cada capa tiene una sola responsabilidad y solo se comunica con la capa inmediatamente inferior.
+
+```mermaid
+flowchart LR
+    C[Cliente HTTP / Swagger UI] -->|JSON| R[CustomerResource]
+    R --> S[CustomerService]
+    S --> Repo[CustomerRepository]
+    Repo --> DB[(H2 Database)]
+    S --> CS[CountryService]
+    CS --> RC[RestCountriesClient]
+    RC -->|HTTPS + API key| API[REST Countries API v5]
+    H[GlobalExceptionHandler] -.->|Errores en JSON| C
+```
+
+| Capa | Paquete | Responsabilidad |
+|---|---|---|
+| Resource | `resource` | Expone los endpoints REST, valida la entrada y delega al service. No contiene lógica de negocio. |
+| Service | `service` | Reglas de negocio: normalización de datos, correo único, consulta del gentilicio y actualización parcial. |
+| Repository | `repository` | Acceso a datos con Panache y consultas personalizadas. |
+| Client | `client` | Cliente REST declarativo para REST Countries y el modelo de su respuesta. |
+| DTO | `dto` | Objetos de entrada y salida de la API, separados de la entidad. |
+| Entity | `entity` | Entidad JPA `Customer`, mapeada a la tabla `customers`. |
+| Exception | `exception` | Excepciones de negocio y su traducción centralizada a respuestas HTTP. |
+
+### Estructura del proyecto
+
+```
+src/main/java/com/yrondon
+├── client       RestCountriesClient, CountryResponse
+├── dto          CreateCustomerRequest, UpdateCustomerRequest, CustomerResponse, ErrorResponse
+├── entity       Customer
+├── exception    Excepciones de negocio y GlobalExceptionHandler
+├── repository   CustomerRepository
+├── resource     CustomerResource
+└── service      CustomerService, CountryService
+
+src/test/java/com/yrondon
+└── service      CustomerServiceTest, CountryServiceTest
+```
+
+### Flujo de creación de un cliente
+
+```mermaid
+sequenceDiagram
+    actor U as Cliente
+    participant R as CustomerResource
+    participant S as CustomerService
+    participant Repo as CustomerRepository
+    participant CS as CountryService
+    participant API as REST Countries
+
+    U->>R: POST /api/v1/customers
+    R->>R: Validar el cuerpo (@Valid)
+    R->>S: create(request)
+    S->>Repo: existsByEmail(email)
+    Repo-->>S: false
+    S->>CS: getDemonym("DO")
+    CS->>API: GET /countries/v5/codes.alpha_2/DO
+    API-->>CS: demonyms
+    CS-->>S: "Dominican"
+    S->>Repo: persist(customer)
+    S-->>R: CustomerResponse
+    R-->>U: 201 Created + header Location
+```
+
+## Modelo de datos
+
+```mermaid
+erDiagram
+    CUSTOMERS {
+        bigint id PK "Generado automáticamente"
+        varchar first_name "Requerido, máx. 50"
+        varchar middle_name "Opcional, máx. 50"
+        varchar last_name "Requerido, máx. 50"
+        varchar second_last_name "Opcional, máx. 50"
+        varchar email UK "Requerido, único, máx. 100"
+        varchar address "Requerido, máx. 200"
+        varchar phone "Requerido, máx. 20"
+        varchar country_code "Requerido, ISO 3166 alfa-2"
+        varchar demonym "Obtenido de REST Countries"
+    }
+```
+
+## Requisitos previos
+
+- JDK 25
+- Una API key gratuita de [REST Countries](https://restcountries.com) (la versión 5 de su API requiere autenticación)
+
+No hace falta instalar Maven: el proyecto incluye el wrapper `mvnw`.
+
+## Configuración
+
+La API key **no se guarda en el código ni en el repositorio**. Se lee de la variable de entorno `RESTCOUNTRIES_API_KEY`.
+
+1. Copia el archivo de ejemplo:
+
+   ```shell
+   cp .env.example .env
+   ```
+
+2. Edita `.env` y coloca tu API key:
+
+   ```
+   RESTCOUNTRIES_API_KEY=tu_api_key
+   ```
+
+Quarkus lee el archivo `.env` automáticamente, y este archivo está excluido de Git mediante `.gitignore`. También puedes definir `RESTCOUNTRIES_API_KEY` directamente como variable de entorno del sistema.
+
+## Ejecución
+
+```shell
+# Linux / macOS
 ./mvnw quarkus:dev
+
+# Windows
+.\mvnw quarkus:dev
 ```
 
-> **_NOTE:_**  Quarkus now ships with a Dev UI, which is available in dev mode only at <http://localhost:8080/q/dev/>.
+Una vez iniciada la aplicación:
 
-## Packaging and running the application
+| Recurso | URL |
+|---|---|
+| API | http://localhost:8080/api/v1/customers |
+| Swagger UI | http://localhost:8080/q/swagger-ui |
+| Especificación OpenAPI | http://localhost:8080/q/openapi |
 
-The application can be packaged using:
+La base de datos es H2 en memoria: las tablas se crean al iniciar y los datos se pierden al detener la aplicación.
 
-```shell script
-./mvnw package
+## Pruebas
+
+```shell
+./mvnw test
 ```
 
-It produces the `quarkus-run.jar` file in the `target/quarkus-app/` directory.
-Be aware that it’s not an _über-jar_ as the dependencies are copied into the `target/quarkus-app/lib/` directory.
+Las pruebas unitarias usan **JUnit 5** y **Mockito**, y siguen el patrón Arrange–Act–Assert. Las dependencias (repositorio y cliente externo) se reemplazan por mocks, de modo que las pruebas no necesitan base de datos, conexión a internet ni API key.
 
-The application is now runnable using `java -jar target/quarkus-app/quarkus-run.jar`.
+| Clase | Qué cubre |
+|---|---|
+| `CustomerServiceTest` | Creación con normalización de datos, correo duplicado al crear y al actualizar, país inválido, búsquedas, actualización parcial, recálculo del gentilicio solo cuando cambia el país y eliminación. |
+| `CountryServiceTest` | Obtención del gentilicio, respuesta sin gentilicio en inglés, país inexistente (respuesta vacía o 404), error del servicio externo y falta de conexión. |
 
-If you want to build an _über-jar_, execute the following command:
+## Endpoints
 
-```shell script
-./mvnw package -Dquarkus.package.jar.type=uber-jar
+Base: `/api/v1/customers`. Todas las peticiones y respuestas usan JSON.
+
+| Método | Ruta | Descripción | Respuesta exitosa |
+|---|---|---|---|
+| `POST` | `/api/v1/customers` | Crea un cliente | `201 Created` + header `Location` |
+| `GET` | `/api/v1/customers` | Lista todos los clientes | `200 OK` |
+| `GET` | `/api/v1/customers?country=DO` | Lista los clientes de un país | `200 OK` |
+| `GET` | `/api/v1/customers/{id}` | Obtiene un cliente por su id | `200 OK` |
+| `PATCH` | `/api/v1/customers/{id}` | Actualiza correo, dirección, teléfono y/o país | `200 OK` |
+| `DELETE` | `/api/v1/customers/{id}` | Elimina un cliente | `204 No Content` |
+
+### Crear un cliente
+
+```shell
+curl -X POST http://localhost:8080/api/v1/customers \
+  -H "Content-Type: application/json" \
+  -d '{
+    "firstName": "María",
+    "middleName": "José",
+    "lastName": "Pérez",
+    "secondLastName": "Gómez",
+    "email": "maria@example.com",
+    "address": "Calle El Sol 10, Santo Domingo",
+    "phone": "809-555-1234",
+    "countryCode": "DO"
+  }'
 ```
 
-The application, packaged as an _über-jar_, is now runnable using `java -jar target/*-runner.jar`.
+Respuesta `201 Created`:
 
-## Creating a native executable
-
-You can create a native executable using:
-
-```shell script
-./mvnw package -Dnative
+```json
+{
+  "id": 1,
+  "firstName": "María",
+  "middleName": "José",
+  "lastName": "Pérez",
+  "secondLastName": "Gómez",
+  "email": "maria@example.com",
+  "address": "Calle El Sol 10, Santo Domingo",
+  "phone": "809-555-1234",
+  "countryCode": "DO",
+  "demonym": "Dominican"
+}
 ```
 
-Or, if you don't have GraalVM installed, you can run the native executable build in a container using:
+| Campo | Regla |
+|---|---|
+| `firstName`, `lastName` | Requeridos, máx. 50 caracteres |
+| `middleName`, `secondLastName` | Opcionales, máx. 50 caracteres |
+| `email` | Requerido, formato válido, único (sin distinguir mayúsculas) |
+| `address` | Requerido, máx. 200 caracteres |
+| `phone` | Requerido, 7 a 20 dígitos, espacios o guiones, con `+` opcional |
+| `countryCode` | Requerido, código ISO 3166 alfa-2 válido (ej. `DO`, `US`) |
+| `demonym` | No se envía: se obtiene de REST Countries |
 
-```shell script
-./mvnw package -Dnative -Dquarkus.native.container-build=true
+### Actualizar un cliente
+
+Solo se pueden modificar `email`, `address`, `phone` y `countryCode`. Todos son opcionales: se actualizan únicamente los campos enviados. Si cambia el país, el gentilicio se vuelve a calcular.
+
+```shell
+curl -X PATCH http://localhost:8080/api/v1/customers/1 \
+  -H "Content-Type: application/json" \
+  -d '{ "phone": "829-111-2222", "countryCode": "ES" }'
 ```
 
-You can then execute your native executable with: `./target/customer-api-1.0.0-SNAPSHOT-runner`
+## Manejo de errores
 
-If you want to learn more about building native executables, please consult <https://quarkus.io/guides/maven-tooling>.
+Las excepciones de negocio se traducen a respuestas HTTP en un único lugar (`GlobalExceptionHandler`), con un formato JSON uniforme:
 
-## Related Guides
+```json
+{
+  "status": 404,
+  "error": "Not Found",
+  "message": "Customer with id 99 was not found",
+  "timestamp": "2026-12-17T22:06:48.619Z"
+}
+```
 
-- REST Client Jackson ([guide](https://quarkus.io/guides/rest-client)): Jackson serialization support for REST Client
-- JDBC Driver - H2 ([guide](https://quarkus.io/guides/datasource)): Connect to the H2 database via JDBC
-- Hibernate Validator ([guide](https://quarkus.io/guides/validation)): Bean validation using Hibernate Validator and Jakarta Validation annotations
-- SmallRye OpenAPI ([guide](https://quarkus.io/guides/openapi-swaggerui)): Generate OpenAPI schemas and serve Swagger UI for REST API documentation
-- REST Jackson ([guide](https://quarkus.io/guides/rest#json-serialisation)): Jackson serialization support for Quarkus REST. This extension is not compatible with the quarkus-resteasy extension, or any of the extensions that depend on it
-- Hibernate ORM with Panache ([guide](https://quarkus.io/guides/hibernate-orm-panache)): Simplified JPA/Hibernate data access layer with active record and repository patterns
+| Situación | Código |
+|---|---|
+| Datos de entrada inválidos | `400 Bad Request` (con el detalle de cada campo) |
+| Código de país inexistente | `400 Bad Request` |
+| Cliente no encontrado | `404 Not Found` |
+| Correo ya registrado | `409 Conflict` |
+| REST Countries no disponible | `503 Service Unavailable` |
 
-## Provided Code
+En los errores del servicio externo, el detalle técnico se registra en el log y al cliente solo se le devuelve un mensaje genérico, sin exponer información interna.
 
-### Hibernate ORM
+## Decisiones de diseño
 
-Create your first JPA entity
+- **DTOs separados de la entidad.** La API nunca expone la entidad JPA. `UpdateCustomerRequest` contiene solo los cuatro campos modificables, así que es imposible cambiar el nombre o el id por esa vía.
+- **`PATCH` para actualizar.** La actualización es parcial: el cliente envía solo lo que quiere cambiar.
+- **Filtro por país como query parameter** (`?country=DO`) sobre el mismo recurso, en lugar de una ruta adicional.
+- **API versionada** (`/api/v1`) para poder evolucionarla sin romper a quienes ya la consumen.
+- **Normalización de datos.** Los correos se guardan en minúsculas y los códigos de país en mayúsculas, y se eliminan espacios sobrantes. Así se evitan duplicados como `Maria@Mail.com` y `maria@mail.com`.
+- **Integridad de datos en dos niveles.** La unicidad del correo se valida en el service y además está garantizada por una restricción `UNIQUE` en la base de datos.
+- **Inyección de dependencias por constructor**, lo que permite probar los services de forma aislada con mocks.
+- **Consulta mínima al servicio externo.** Se pide a REST Countries solo el campo `demonyms` (`response_fields`), y solo se consulta cuando el país cambia.
+- **Gentilicio en inglés.** REST Countries ofrece gentilicios en inglés y francés. Se usa la forma masculina en inglés (`eng.m`).
+- **Secretos fuera del repositorio.** La API key se inyecta por variable de entorno; el repositorio solo incluye `.env.example`.
+- **Migración a REST Countries v5.** Las versiones v1 a v4 de la API fueron retiradas, así que el cliente se implementó sobre la v5 (nuevo host, autenticación por API key y nueva estructura de respuesta).
 
-[Related guide section...](https://quarkus.io/guides/hibernate-orm)
+## Mejoras futuras
 
+- Traducir a `409 Conflict` una violación de la restricción `UNIQUE` del correo cuando dos peticiones simultáneas pasan la validación previa (hoy los datos quedan íntegros, pero la segunda petición recibiría un `500`).
+- Pruebas de integración de los endpoints con `@QuarkusTest` y REST Assured.
+- Caché de los gentilicios por país para reducir llamadas al servicio externo.
+- Paginación en el listado de clientes.
+- Base de datos persistente (por ejemplo, PostgreSQL) con migraciones de esquema (Flyway).
 
-[Related Hibernate with Panache section...](https://quarkus.io/guides/hibernate-orm-panache)
+## Herramientas utilizadas
 
-
-### REST
-
-Easily start your REST Web Services
-
-[Related guide section...](https://quarkus.io/guides/getting-started-reactive#reactive-jax-rs-resources)
+Durante el desarrollo me apoyé en un asistente de IA (Claude) para aprender Quarkus y revisar el código. El diseño, la implementación y las pruebas fueron revisados y ejecutados por mí.
