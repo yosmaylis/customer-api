@@ -285,7 +285,3 @@ En los errores del servicio externo, el detalle técnico se registra en el log y
 - Caché de los gentilicios por país para reducir llamadas al servicio externo.
 - Paginación en el listado de clientes.
 - Base de datos persistente (por ejemplo, PostgreSQL) con migraciones de esquema (Flyway).
-
-## Herramientas utilizadas
-
-Durante el desarrollo me apoyé en un asistente de IA (Claude) para aprender Quarkus y revisar el código. El diseño, la implementación y las pruebas fueron revisados y ejecutados por mí.
