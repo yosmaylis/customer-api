@@ -278,10 +278,4 @@ En los errores del servicio externo, el detalle técnico se registra en el log y
 - **Secretos fuera del repositorio.** La API key se inyecta por variable de entorno; el repositorio solo incluye `.env.example`.
 - **Migración a REST Countries v5.** Las versiones v1 a v4 de la API fueron retiradas, así que el cliente se implementó sobre la v5 (nuevo host, autenticación por API key y nueva estructura de respuesta).
 
-## Mejoras futuras
 
-- Traducir a `409 Conflict` una violación de la restricción `UNIQUE` del correo cuando dos peticiones simultáneas pasan la validación previa (hoy los datos quedan íntegros, pero la segunda petición recibiría un `500`).
-- Pruebas de integración de los endpoints con `@QuarkusTest` y REST Assured.
-- Caché de los gentilicios por país para reducir llamadas al servicio externo.
-- Paginación en el listado de clientes.
-- Base de datos persistente (por ejemplo, PostgreSQL) con migraciones de esquema (Flyway).
