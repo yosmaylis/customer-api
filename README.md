@@ -132,3 +132,143 @@ En un entorno real, la clave no se incluiría en el código: se inyectaría medi
 
 ```shell
 # Linux / macOS
+./mvnw quarkus:dev
+
+# Windows
+.\mvnw quarkus:dev
+```
+
+Una vez iniciada la aplicación:
+
+| Recurso | URL |
+|---|---|
+| API | http://localhost:8080/api/v1/customers |
+| Swagger UI | http://localhost:8080/q/swagger-ui |
+| Especificación OpenAPI | http://localhost:8080/q/openapi |
+
+La base de datos es H2 en memoria: las tablas se crean al iniciar y los datos se pierden al detener la aplicación.
+
+## Pruebas
+
+```shell
+./mvnw test
+```
+
+Las pruebas unitarias usan **JUnit 5** y **Mockito**, y siguen el patrón Arrange–Act–Assert. Las dependencias (repositorio y cliente externo) se reemplazan por mocks, de modo que las pruebas no necesitan base de datos, conexión a internet ni API key.
+
+| Clase | Qué cubre |
+|---|---|
+| `CustomerServiceTest` | Creación con normalización de datos, correo duplicado al crear y al actualizar, país inválido, búsquedas, actualización parcial, recálculo del gentilicio solo cuando cambia el país y eliminación. |
+| `CountryServiceTest` | Obtención del gentilicio, respuesta sin gentilicio en inglés, país inexistente (respuesta vacía o 404), error del servicio externo y falta de conexión. |
+
+## Endpoints
+
+Base: `/api/v1/customers`. Todas las peticiones y respuestas usan JSON.
+
+| Método | Ruta | Descripción | Respuesta exitosa |
+|---|---|---|---|
+| `POST` | `/api/v1/customers` | Crea un cliente | `201 Created` + header `Location` |
+| `GET` | `/api/v1/customers` | Lista todos los clientes | `200 OK` |
+| `GET` | `/api/v1/customers?country=DO` | Lista los clientes de un país | `200 OK` |
+| `GET` | `/api/v1/customers/{id}` | Obtiene un cliente por su id | `200 OK` |
+| `PATCH` | `/api/v1/customers/{id}` | Actualiza correo, dirección, teléfono y/o país | `200 OK` |
+| `DELETE` | `/api/v1/customers/{id}` | Elimina un cliente | `204 No Content` |
+
+### Crear un cliente
+
+```shell
+curl -X POST http://localhost:8080/api/v1/customers \
+  -H "Content-Type: application/json" \
+  -d '{
+    "firstName": "María",
+    "middleName": "José",
+    "lastName": "Pérez",
+    "secondLastName": "Gómez",
+    "email": "maria@example.com",
+    "address": "Calle El Sol 10, Santo Domingo",
+    "phone": "809-555-1234",
+    "countryCode": "DO"
+  }'
+```
+
+Respuesta `201 Created`:
+
+```json
+{
+  "id": 1,
+  "firstName": "María",
+  "middleName": "José",
+  "lastName": "Pérez",
+  "secondLastName": "Gómez",
+  "email": "maria@example.com",
+  "address": "Calle El Sol 10, Santo Domingo",
+  "phone": "809-555-1234",
+  "countryCode": "DO",
+  "demonym": "Dominican"
+}
+```
+
+| Campo | Regla |
+|---|---|
+| `firstName`, `lastName` | Requeridos, máx. 50 caracteres |
+| `middleName`, `secondLastName` | Opcionales, máx. 50 caracteres |
+| `email` | Requerido, formato válido, único (sin distinguir mayúsculas) |
+| `address` | Requerido, máx. 200 caracteres |
+| `phone` | Requerido, 7 a 20 dígitos, espacios o guiones, con `+` opcional |
+| `countryCode` | Requerido, código ISO 3166 alfa-2 válido (ej. `DO`, `US`) |
+| `demonym` | No se envía: se obtiene de REST Countries |
+
+### Actualizar un cliente
+
+Solo se pueden modificar `email`, `address`, `phone` y `countryCode`. Todos son opcionales: se actualizan únicamente los campos enviados. Si cambia el país, el gentilicio se vuelve a calcular.
+
+```shell
+curl -X PATCH http://localhost:8080/api/v1/customers/1 \
+  -H "Content-Type: application/json" \
+  -d '{ "phone": "829-111-2222", "countryCode": "ES" }'
+```
+
+## Manejo de errores
+
+Las excepciones de negocio se traducen a respuestas HTTP en un único lugar (`GlobalExceptionHandler`), con un formato JSON uniforme:
+
+```json
+{
+  "status": 404,
+  "error": "Not Found",
+  "message": "Customer with id 99 was not found",
+  "timestamp": "2026-12-17T22:06:48.619Z"
+}
+```
+
+| Situación | Código |
+|---|---|
+| Datos de entrada inválidos | `400 Bad Request` (con el detalle de cada campo) |
+| Código de país inexistente | `400 Bad Request` |
+| Cliente no encontrado | `404 Not Found` |
+| Correo ya registrado | `409 Conflict` |
+| REST Countries no disponible | `503 Service Unavailable` |
+
+En los errores del servicio externo, el detalle técnico se registra en el log y al cliente solo se le devuelve un mensaje genérico, sin exponer información interna.
+
+## Decisiones de diseño
+
+- **DTOs separados de la entidad.** La API nunca expone la entidad JPA. `UpdateCustomerRequest` contiene solo los cuatro campos modificables, así que es imposible cambiar el nombre o el id por esa vía.
+- **`PATCH` para actualizar.** La actualización es parcial: el cliente envía solo lo que quiere cambiar.
+- **Filtro por país como query parameter** (`?country=DO`) sobre el mismo recurso, en lugar de una ruta adicional.
+- **API versionada** (`/api/v1`) para poder evolucionarla sin romper a quienes ya la consumen.
+- **Normalización de datos.** Los correos se guardan en minúsculas y los códigos de país en mayúsculas, y se eliminan espacios sobrantes. Así se evitan duplicados como `Maria@Mail.com` y `maria@mail.com`.
+- **Integridad de datos en dos niveles.** La unicidad del correo se valida en el service y además está garantizada por una restricción `UNIQUE` en la base de datos.
+- **Inyección de dependencias por constructor**, lo que permite probar los services de forma aislada con mocks.
+- **Consulta mínima al servicio externo.** Se pide a REST Countries solo el campo `demonyms` (`response_fields`), y solo se consulta cuando el país cambia.
+- **Gentilicio en inglés.** REST Countries ofrece gentilicios en inglés y francés. Se usa la forma masculina en inglés (`eng.m`).
+- **API key configurable.** La clave de REST Countries se lee de la variable de entorno `RESTCOUNTRIES_API_KEY`; el valor por defecto incluido es solo una clave de demostración para la evaluación.
+- **Migración a REST Countries v5.** Las versiones v1 a v4 de la API fueron retiradas, así que el cliente se implementó sobre la v5 (nuevo host, autenticación por API key y nueva estructura de respuesta).
+
+## Mejoras futuras
+
+- Traducir a `409 Conflict` una violación de la restricción `UNIQUE` del correo cuando dos peticiones simultáneas pasan la validación previa (hoy los datos quedan íntegros, pero la segunda petición recibiría un `500`).
+- Pruebas de integración de los endpoints con `@QuarkusTest` y REST Assured.
+- Caché de los gentilicios por país para reducir llamadas al servicio externo.
+- Paginación en el listado de clientes.
+- Base de datos persistente (por ejemplo, PostgreSQL) con migraciones de esquema (Flyway).
